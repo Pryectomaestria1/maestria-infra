@@ -121,6 +121,11 @@ services:
     environment:
       DATABASE_URL: ${USER_DATABASE_URL}
       GRPC_PORT: ${USER_GRPC_PORT}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50051),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
     depends_on:
       postgres:
         condition: service_healthy
@@ -137,6 +142,11 @@ services:
     environment:
       DATABASE_URL: ${CATALOG_DATABASE_URL}
       GRPC_PORT: ${CATALOG_GRPC_PORT}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50052),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
     depends_on:
       postgres:
         condition: service_healthy
@@ -158,6 +168,11 @@ services:
       AWS_S3_BUCKET: ${MEDIA_AWS_S3_BUCKET}
       AWS_REGION: ${MEDIA_AWS_REGION}
       CATALOG_SERVICE_URL: ${MEDIA_CATALOG_SERVICE_URL}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50053),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
     depends_on:
       minio:
         condition: service_healthy
@@ -177,6 +192,11 @@ services:
       CATALOG_SERVICE_URL: ${ENROLLMENT_CATALOG_SERVICE_URL}
       RABBITMQ_URL: ${ENROLLMENT_RABBITMQ_URL}
       RABBITMQ_QUEUE: ${ENROLLMENT_RABBITMQ_QUEUE}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50054),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
     depends_on:
       postgres:
         condition: service_healthy
@@ -197,6 +217,11 @@ services:
       GRPC_PORT: ${SALES_GRPC_PORT}
       RABBITMQ_URL: ${SALES_RABBITMQ_URL}
       RABBITMQ_QUEUE: ${SALES_RABBITMQ_QUEUE}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50055),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
     depends_on:
       postgres:
         condition: service_healthy
@@ -226,15 +251,15 @@ services:
       - gateway_uploads:/app/uploads
     depends_on:
       user-service:
-        condition: service_started
+        condition: service_healthy
       catalog-service:
-        condition: service_started
+        condition: service_healthy
       media-service:
-        condition: service_started
+        condition: service_healthy
       enrollment-service:
-        condition: service_started
+        condition: service_healthy
       sales-service:
-        condition: service_started
+        condition: service_healthy
 
 volumes:
   postgres_data:
