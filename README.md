@@ -53,7 +53,9 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Deberías ver 11 contenedores en estado `running` o `healthy`.
+Deberías ver 11 contenedores en estado `running` o `healthy` y, además, dos one-shots ya finalizados: `minio-create-bucket` y `prisma-migrate` en `Exited (0)`.
+
+> **Migraciones Prisma automáticas.** El servicio one-shot `prisma-migrate` corre `prisma db push` contra las cuatro bases lógicas (`user_db`, `catalog_db`, `enrollment_db`, `sales_db`) **antes** de que arranquen los cuatro microservicios de Prisma. Ya no hace falta invocar Prisma a mano — un arranque limpio con `docker volume rm maestria-infra_postgres_data && docker compose up -d --build` debe dejar los seis servicios de aplicación en `healthy` sin pasos manuales. Si modificás un schema, re-ejecutá el push con `docker compose up -d --force-recreate prisma-migrate`.
 
 ### Verificación rápida
 
@@ -103,6 +105,7 @@ Las imágenes de la plataforma (`postgres`, `rabbitmq`, `minio`, `pgadmin`) est�
 | Sintaxis del compose | `docker compose config --quiet` |
 | Servicios declarados | `docker compose config --services` (debe excluir `mongodb` y `mongo-express`) |
 | Healthcheck de Postgres | `docker compose exec postgres pg_isready -U udemy_admin` |
+| Migración Prisma | `docker compose ps prisma-migrate` — debe mostrar `Exit 0` tras un arranque limpio |
 | Cola de RabbitMQ | `http://localhost:15672` (guest/guest) |
 | Consola MinIO | `http://localhost:9001` (admin / password123) |
 | pgAdmin | `http://localhost:5050` (admin@udemy.com / admin) |

@@ -107,6 +107,29 @@ services:
     env_file: .env
     restart: "no"
 
+  # ─── One-shot ─────────────────────────────────────────────────
+
+  # Runs `prisma db push` against the four Prisma-using databases so the
+  # application services do not crash on Prisma error P2021. Exits 0 on
+  # success; the four Prisma app services are gated on
+  # `service_completed_successfully` and will not start until this
+  # completes. Sibling Prisma schemas are injected via BuildKit named
+  # contexts (BuildKit is the default on modern Docker Engine).
+  prisma-migrate:
+    build:
+      context: ./prisma-migrate
+      additional_contexts:
+        - user-schema=../maestria-user-service
+        - catalog-schema=../maestria-catalog-service
+        - enrollment-schema=../maestria-enrollment-service
+        - sales-schema=../maestria-sales-service
+    container_name: maestria-prisma-migrate
+    restart: "no"
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   # ─── Servicios de aplicación ─────────────────────────────────
 
   user-service:
@@ -129,6 +152,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      prisma-migrate:
+        condition: service_completed_successfully
 
   catalog-service:
     build:
@@ -150,6 +175,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      prisma-migrate:
+        condition: service_completed_successfully
 
   media-service:
     build:
@@ -202,6 +229,8 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      prisma-migrate:
+        condition: service_completed_successfully
 
   sales-service:
     build:
@@ -227,6 +256,8 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      prisma-migrate:
+        condition: service_completed_successfully
 
   api-gateway:
     build:
