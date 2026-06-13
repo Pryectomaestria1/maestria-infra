@@ -1,47 +1,120 @@
-# Maestria - Infraestructura Docker 🐳
+# Maestria - Orquestador del Stack Completo 🐳
 
-Este repositorio centraliza la configuración de la infraestructura compartida para el sistema de microservicios. Contiene la definición de contenedores para las bases de datos, el message broker y el almacenamiento de objetos.
+Este repositorio expone el **`docker-compose.yml` autoritativo** del sistema de microservicios. Desde acá se levantan los recursos compartidos (PostgreSQL, RabbitMQ, MinIO, pgAdmin) y los seis microservicios de aplicación (api-gateway, user-service, catalog-service, media-service, enrollment-service, sales-service) con un único comando.
 
-## 🛠️ Servicios Incluidos
+## 🧱 Servicios Incluidos
 
-El archivo `docker-compose.yml` levanta las siguientes dependencias locales:
-- **PostgreSQL 15** (Puerto `5433` externo): Servidor de base de datos relacional. Aloja las bases de datos lógicas aisladas para `maestria-catalog-service` (`udemy_catalog_db`), `maestria-enrollment-service` (`udemy_enrollment_db`) y `maestria-sales-service` (`udemy_sales_db`).
-- **MongoDB** (Puerto `27017` externo): Base de datos NoSQL.
-- **RabbitMQ** (Puertos `5672` y `15672` para la consola web): Message broker utilizado para la mensajería asíncrona entre servicios.
-- **MinIO** (Puertos `9000` y `9001` para la consola web): Almacenamiento local compatible con las APIs de AWS S3 para archivos de audio y video.
+### Plataforma
 
----
+| Servicio       | Imagen                    | Puerto host → contenedor | Propósito                                  |
+|----------------|---------------------------|--------------------------|--------------------------------------------|
+| `postgres`     | `postgres:15`             | `5434 → 5432`            | Persistencia relacional (4 DBs lógicas)    |
+| `pgadmin`      | `dpage/pgadmin4`          | `5050 → 80`              | UI de administración de Postgres           |
+| `rabbitmq`     | `rabbitmq:3-management`   | `5672`, `15672`          | Broker de eventos (AMQP + UI)              |
+| `minio`        | `minio/minio:latest`      | `9000`, `9001`           | Object storage S3-compatible + consola     |
+| `minio-create-bucket` | `alpine:latest`   | —                        | Inicializa el bucket `udemy-media`         |
+
+### Aplicación
+
+| Servicio              | Puerto host → contenedor | Transporte        | Persistencia                |
+|-----------------------|--------------------------|-------------------|-----------------------------|
+| `api-gateway`         | `3000 → 3000`            | HTTP/REST         | —                           |
+| `user-service`        | interno (50051)          | gRPC              | `user_db` (Postgres)        |
+| `catalog-service`     | interno (50052)          | gRPC              | `catalog_db` (Postgres)     |
+| `media-service`       | interno (50053)          | gRPC              | — (stateless, usa MinIO)    |
+| `enrollment-service`  | interno (50054)          | gRPC + RabbitMQ   | `enrollment_db` (Postgres)  |
+| `sales-service`       | interno (50055)          | gRPC + RabbitMQ   | `sales_db` (Postgres)       |
+
+> Los puertos gRPC quedan internos; para depurar se entra con `docker compose exec <service> sh`.
+
+## 📂 Sibling Layout Requerido
+
+Los seis repos de aplicación deben estar **hermanos** de este:
+
+```
+directorio-padre/
+├── maestria-infra/                ← correr `docker compose up -d` desde acá
+├── maestria-api-gateway/
+├── maestria-user-service/
+├── maestria-catalog-service/
+├── maestria-media-service/
+├── maestria-enrollment-service/
+├── maestria-sales-service/
+└── maestria-grpc-contracts/      ← NO se monta; cada Dockerfile lo clona en build-time
+```
 
 ## 🚀 Cómo Ejecutar
 
-1. Asegúrate de tener **Docker Desktop** instalado y ejecutándose en tu máquina.
-2. Abre una terminal en la raíz de este directorio.
-3. Ejecuta el comando:
-   ```bash
-   docker-compose up -d
-   ```
-4. Para verificar que todos los servicios estén listos:
-   ```bash
-   docker compose ps
-   ```
+### Arranque limpio (primera vez)
 
----
+```bash
+cp .env.example .env
+docker compose up -d --build
+docker compose ps
+```
 
-## 🔐 Configuración de Acceso Local
+Deberías ver 11 contenedores en estado `running` o `healthy`.
 
-### PostgreSQL:
-- **Host:** `localhost`
-- **Port:** `5433`
-- **User:** `udemy_admin`
-- **Password:** `udemy_password`
+### Verificación rápida
 
-### RabbitMQ Management UI:
-- **URL:** [http://localhost:15672](http://localhost:15672)
-- **User:** `guest`
-- **Password:** `guest`
+```bash
+# 4 bases lógicas creadas
+docker compose exec postgres psql -U udemy_admin -d postgres -c "\l"
 
-### MinIO Console:
-- **URL:** [http://localhost:9001](http://localhost:9001)
-- **User:** `admin`
-- **Password:** `password123`
-- **Bucket pre-creado:** `udemy-media`
+# Bucket de MinIO creado
+docker compose run --rm minio-create-bucket
+
+# Gateway vivo (responde 401 porque el guard JWT está activo)
+curl -i http://localhost:3000/v1
+```
+
+### Apagado
+
+```bash
+# Conserva datos (volúmenes nombrados)
+docker compose down
+
+# Borra datos también (reset completo)
+docker compose down -v
+```
+
+## 🔄 Upgrade desde el esquema legacy (puerto 5433)
+
+Si ya tenías un volumen `postgres_data` del esquema anterior:
+
+```bash
+docker compose down
+docker volume rm maestria-infra_postgres_data
+docker compose up -d --build
+```
+
+El script `postgres/init/01-create-databases.sql` solo se ejecuta en un cluster vacío. Si el volumen conserva datos del esquema 5433, hay que borrarlo.
+
+## ⚙️ Configuración
+
+Todas las variables de runtime se leen desde `.env` (basado en `.env.example`). Las credenciales por defecto son las de desarrollo local y **no deben usarse en staging o producción**.
+
+Las imágenes de la plataforma (`postgres`, `rabbitmq`, `minio`, `pgadmin`) están pineadas a tags específicos para reproducibilidad. Los seis servicios de aplicación se construyen localmente desde sus repos hermanos.
+
+## 🧪 Verificaciones útiles
+
+| Verificación | Comando |
+|---|---|
+| Sintaxis del compose | `docker compose config --quiet` |
+| Servicios declarados | `docker compose config --services` (debe excluir `mongodb` y `mongo-express`) |
+| Healthcheck de Postgres | `docker compose exec postgres pg_isready -U udemy_admin` |
+| Cola de RabbitMQ | `http://localhost:15672` (guest/guest) |
+| Consola MinIO | `http://localhost:9001` (admin / password123) |
+| pgAdmin | `http://localhost:5050` (admin@udemy.com / admin) |
+| Logs de un servicio | `docker compose logs -f user-service` |
+| Shell en un servicio | `docker compose exec user-service sh` |
+
+## 📁 Contenido del Repositorio
+
+| Archivo | Propósito |
+|---|---|
+| `docker-compose.yml` | Orquestador autoritativo del stack |
+| `.env.example` | Plantilla de variables de entorno |
+| `.gitignore` | Ignora `.env`, `.atl/`, `openspec/` |
+| `postgres/init/01-create-databases.sql` | Crea las 4 DBs lógicas en primer arranque |
+| `README.md` | Este documento |
