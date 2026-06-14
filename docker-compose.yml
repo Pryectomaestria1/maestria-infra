@@ -95,16 +95,9 @@ services:
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      apk add --no-cache curl &&
-      curl -s -L -O https://dl.min.io/client/mc/release/linux-amd64/mc &&
-      chmod +x mc &&
-      ./mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD} &&
-      ./mc mb myminio/${MEDIA_AWS_S3_BUCKET:-udemy-media} --ignore-existing &&
-      ./mc anonymous set download myminio/${MEDIA_AWS_S3_BUCKET:-udemy-media} &&
-      echo 'MinIO bucket initialized successfully!'
-      "
+    volumes:
+      - ./docker/minio/init.sh:/init.sh:ro
+    entrypoint: ["sh", "-c", "apk add --no-cache curl bash && /init.sh"]
     env_file: .env
     restart: "no"
 
