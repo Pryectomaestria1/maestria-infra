@@ -1,93 +1,302 @@
-services:
-  mongodb:
-    image: mongo:latest
-    container_name: udemy-mongodb
-    ports:
-      - "27017:27017"
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: admin
-      MONGO_INITDB_ROOT_PASSWORD: password123
-    volumes:
-      - mongodb_data:/data/db
+# docker-compose.yml — Orquestador autoritativo del stack
+# Plataforma completa: PostgreSQL + RabbitMQ + MinIO + pgAdmin
+# y los 6 microservicios de aplicación (api-gateway + user/catalog/media/enrollment/sales).
+#
+# Sibling layout requerido (todos los repos hermanos de este):
+#   parent-dir/
+#   ├── maestria-infra/                ← correr `docker compose up -d` desde acá
+#   ├── maestria-api-gateway/
+#   ├── maestria-user-service/
+#   ├── maestria-catalog-service/
+#   ├── maestria-media-service/
+#   ├── maestria-enrollment-service/
+#   ├── maestria-sales-service/
+#   └── maestria-grpc-contracts/      ← NO montado; clonado por cada Dockerfile
 
-  mongo-express:
-    image: mongo-express:latest
-    container_name: udemy-mongo-ui
-    restart: always
-    ports:
-      - "8082:8081"
-    environment:
-      ME_CONFIG_MONGODB_ADMINUSERNAME: admin
-      ME_CONFIG_MONGODB_ADMINPASSWORD: password123
-      ME_CONFIG_MONGODB_URL: mongodb://admin:password123@mongodb:27017/
-      ME_CONFIG_BASICAUTH_USERNAME: admin
-      ME_CONFIG_BASICAUTH_PASSWORD: password123
-    depends_on:
-      - mongodb
+services:
+
+  # ─── Plataforma ──────────────────────────────────────────────
 
   postgres:
     image: postgres:15
-    container_name: udemy-postgres
-    restart: always
-    ports:
-      - "5433:5432"
+    container_name: maestria-postgres
+    restart: unless-stopped
+    env_file: .env
     environment:
-      POSTGRES_USER: udemy_admin
-      POSTGRES_PASSWORD: udemy_password
-      POSTGRES_DB: udemy_db
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5434}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   pgadmin:
     image: dpage/pgadmin4
-    container_name: udemy-pgadmin
-    restart: always
-    ports:
-      - "5050:80"
+    container_name: maestria-pgadmin
+    restart: unless-stopped
+    env_file: .env
     environment:
-      PGADMIN_DEFAULT_EMAIL: admin@udemy.com
-      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
+    ports:
+      - "${PGADMIN_HOST_PORT:-5050}:80"
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
 
   rabbitmq:
     image: rabbitmq:3-management
-    container_name: udemy-rabbitmq
-    restart: always
+    container_name: maestria-rabbitmq
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "${RABBITMQ_HOST_PORT_AMQP:-5672}:5672"
+      - "${RABBITMQ_HOST_PORT_UI:-15672}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   minio:
-    image: cgr.dev/chainguard/minio:latest
-    container_name: udemy-minio
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+    image: minio/minio:latest
+    container_name: maestria-minio
+    restart: unless-stopped
+    env_file: .env
     environment:
-      MINIO_ROOT_USER: admin
-      MINIO_ROOT_PASSWORD: password123
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
     command: server /data --console-address ":9001"
+    ports:
+      - "${MINIO_HOST_PORT_API:-9000}:9000"
+      - "${MINIO_HOST_PORT_CONSOLE}:9001"
     volumes:
       - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   minio-create-bucket:
     image: alpine:latest
-    container_name: udemy-minio-setup
+    container_name: maestria-minio-setup
     depends_on:
-      - minio
+      minio:
+        condition: service_healthy
     entrypoint: >
       /bin/sh -c "
       apk add --no-cache curl &&
       curl -s -L -O https://dl.min.io/client/mc/release/linux-amd64/mc &&
       chmod +x mc &&
-      ./mc alias set myminio http://minio:9000 admin password123 &&
-      ./mc mb myminio/udemy-media --ignore-existing &&
-      ./mc anonymous set public myminio/udemy-media &&
+      ./mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD} &&
+      ./mc mb myminio/${MEDIA_AWS_S3_BUCKET:-udemy-media} --ignore-existing &&
+      ./mc anonymous set download myminio/${MEDIA_AWS_S3_BUCKET:-udemy-media} &&
       echo 'MinIO bucket initialized successfully!'
       "
+    env_file: .env
+    restart: "no"
+
+  # ─── One-shot ─────────────────────────────────────────────────
+
+  # Runs `prisma db push` against the four Prisma-using databases so the
+  # application services do not crash on Prisma error P2021. Exits 0 on
+  # success; the four Prisma app services are gated on
+  # `service_completed_successfully` and will not start until this
+  # completes. Sibling Prisma schemas are injected via BuildKit named
+  # contexts (BuildKit is the default on modern Docker Engine).
+  prisma-migrate:
+    build:
+      context: ./prisma-migrate
+      additional_contexts:
+        - user-schema=../maestria-user-service
+        - catalog-schema=../maestria-catalog-service
+        - enrollment-schema=../maestria-enrollment-service
+        - sales-schema=../maestria-sales-service
+    container_name: maestria-prisma-migrate
+    restart: "no"
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ─── Servicios de aplicación ─────────────────────────────────
+
+  user-service:
+    build:
+      context: ../maestria-user-service
+      args:
+        SERVICE_PORT: 50051
+        PROTO_FILE: user.proto
+    container_name: maestria-user-service
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${USER_DATABASE_URL}
+      GRPC_PORT: ${USER_GRPC_PORT}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50051),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      postgres:
+        condition: service_healthy
+      prisma-migrate:
+        condition: service_completed_successfully
+
+  catalog-service:
+    build:
+      context: ../maestria-catalog-service
+      args:
+        SERVICE_PORT: 50052
+        PROTO_FILE: catalog.proto
+    container_name: maestria-catalog-service
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${CATALOG_DATABASE_URL}
+      GRPC_PORT: ${CATALOG_GRPC_PORT}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50052),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      postgres:
+        condition: service_healthy
+      prisma-migrate:
+        condition: service_completed_successfully
+
+  media-service:
+    build:
+      context: ../maestria-media-service
+      args:
+        SERVICE_PORT: 50053
+        PROTO_FILE: media.proto
+    container_name: maestria-media-service
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      GRPC_PORT: ${MEDIA_GRPC_PORT}
+      AWS_ACCESS_KEY_ID: ${MEDIA_AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${MEDIA_AWS_SECRET_ACCESS_KEY}
+      AWS_S3_ENDPOINT: ${MEDIA_AWS_S3_ENDPOINT}
+      AWS_S3_BUCKET: ${MEDIA_AWS_S3_BUCKET}
+      AWS_REGION: ${MEDIA_AWS_REGION}
+      CATALOG_SERVICE_URL: ${MEDIA_CATALOG_SERVICE_URL}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50053),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      minio:
+        condition: service_healthy
+
+  enrollment-service:
+    build:
+      context: ../maestria-enrollment-service
+      args:
+        SERVICE_PORT: 50054
+        PROTO_FILE: enrollment.proto
+    container_name: maestria-enrollment-service
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${ENROLLMENT_DATABASE_URL}
+      GRPC_PORT: ${ENROLLMENT_GRPC_PORT}
+      CATALOG_SERVICE_URL: ${ENROLLMENT_CATALOG_SERVICE_URL}
+      RABBITMQ_URL: ${ENROLLMENT_RABBITMQ_URL}
+      RABBITMQ_QUEUE: ${ENROLLMENT_RABBITMQ_QUEUE}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50054),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      prisma-migrate:
+        condition: service_completed_successfully
+
+  sales-service:
+    build:
+      context: ../maestria-sales-service
+      args:
+        SERVICE_PORT: 50055
+        PROTO_FILE: sales.proto
+    container_name: maestria-sales-service
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${SALES_DATABASE_URL}
+      GRPC_PORT: ${SALES_GRPC_PORT}
+      RABBITMQ_URL: ${SALES_RABBITMQ_URL}
+      RABBITMQ_QUEUE: ${SALES_RABBITMQ_QUEUE}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50055),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      prisma-migrate:
+        condition: service_completed_successfully
+
+  api-gateway:
+    build:
+      context: ../maestria-api-gateway
+      args:
+        SERVICE_PORT: 3000
+    container_name: maestria-api-gateway
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: ${PORT}
+      USER_SERVICE_URL: ${USER_SERVICE_URL}
+      CATALOG_SERVICE_URL: ${CATALOG_SERVICE_URL}
+      MEDIA_SERVICE_URL: ${MEDIA_SERVICE_URL}
+      ENROLLMENT_SERVICE_URL: ${ENROLLMENT_SERVICE_URL}
+      SALES_SERVICE_URL: ${SALES_SERVICE_URL}
+      AUTH0_ISSUER_URL: ${AUTH0_ISSUER_URL}
+      AUTH0_AUDIENCE: ${AUTH0_AUDIENCE}
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - gateway_uploads:/app/uploads
+    depends_on:
+      user-service:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+      media-service:
+        condition: service_healthy
+      enrollment-service:
+        condition: service_healthy
+      sales-service:
+        condition: service_healthy
 
 volumes:
-  mongodb_data:
   postgres_data:
   minio_data:
+  gateway_uploads:
+
+networks:
+  default:
+    name: maestria-net

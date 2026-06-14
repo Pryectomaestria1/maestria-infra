@@ -1,0 +1,6 @@
+# ── Local environment (gitignored) ─────────────────────────────
+.env
+
+# ── SDD artifacts (auto-generated, local to the agent) ─────────
+.atl/
+openspec/
