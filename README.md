@@ -103,7 +103,7 @@ Las imágenes de la plataforma (`postgres`, `rabbitmq`, `minio`, `pgadmin`) est�
 | Verificación | Comando |
 |---|---|
 | Sintaxis del compose | `docker compose config --quiet` |
-| Servicios declarados | `docker compose config --services` (debe excluir `mongodb` y `mongo-express`) |
+| Servicios declarados | `docker compose config --services` |
 | Healthcheck de Postgres | `docker compose exec postgres pg_isready -U udemy_admin` |
 | Migración Prisma | `docker compose ps prisma-migrate` — debe mostrar `Exit 0` tras un arranque limpio |
 | Cola de RabbitMQ | `http://localhost:15672` (guest/guest) |
