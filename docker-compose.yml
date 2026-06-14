@@ -188,6 +188,13 @@ services:
       AWS_S3_ENDPOINT: ${MEDIA_AWS_S3_ENDPOINT}
       AWS_S3_BUCKET: ${MEDIA_AWS_S3_BUCKET}
       AWS_REGION: ${MEDIA_AWS_REGION}
+      # D2 canonicalUrl: media-service builds the public URL handed
+      # back to clients. The host+port must be the externally
+      # reachable ones (localhost in dev, a CDN in prod) - NOT the
+      # in-cluster endpoint. Required by loadMediaServiceConfig()
+      # (config.ts: readString throws when unset -> container crash).
+      MINIO_PUBLIC_HOST: ${MINIO_PUBLIC_HOST}
+      MINIO_PUBLIC_PORT: ${MINIO_PUBLIC_PORT}
       CATALOG_SERVICE_URL: ${MEDIA_CATALOG_SERVICE_URL}
     healthcheck:
       test: ["CMD-SHELL", "node -e \"require('net').createConnection({port:Number(process.env.GRPC_PORT||50053),host:'127.0.0.1'},()=>process.exit(0)).on('error',()=>process.exit(1))\""]
@@ -270,6 +277,12 @@ services:
       SALES_SERVICE_URL: ${SALES_SERVICE_URL}
       AUTH0_ISSUER_URL: ${AUTH0_ISSUER_URL}
       AUTH0_AUDIENCE: ${AUTH0_AUDIENCE}
+      # D2 canonicalUrl: api-gateway's MediaController.presign builds
+      # the canonicalUrl returned to the client. It must use the
+      # externally reachable host+port, not the in-cluster one
+      # embedded in the presigned URL by media-service.
+      MINIO_PUBLIC_HOST: ${MINIO_PUBLIC_HOST}
+      MINIO_PUBLIC_PORT: ${MINIO_PUBLIC_PORT}
     ports:
       - "${PORT:-3000}:3000"
     depends_on:
