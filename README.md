@@ -6,13 +6,13 @@ Este repositorio expone el **`docker-compose.yml` autoritativo** del sistema de 
 
 ### Plataforma
 
-| Servicio       | Imagen                    | Puerto host → contenedor | Propósito                                  |
-|----------------|---------------------------|--------------------------|--------------------------------------------|
-| `postgres`     | `postgres:15`             | `5434 → 5432`            | Persistencia relacional (4 DBs lógicas)    |
-| `pgadmin`      | `dpage/pgadmin4`          | `5050 → 80`              | UI de administración de Postgres           |
-| `rabbitmq`     | `rabbitmq:3-management`   | `5672`, `15672`          | Broker de eventos (AMQP + UI)              |
-| `minio`        | `minio/minio:latest`      | `9000`, `9001`           | Object storage S3-compatible + consola     |
-| `minio-create-bucket` | `alpine:latest`   | —                        | Inicializa el bucket `udemy-media`         |
+| Servicio       | Imagen                                                  | Puerto host → contenedor | Propósito                                  |
+|----------------|---------------------------------------------------------|--------------------------|--------------------------------------------|
+| `postgres`     | `postgres:15`                                           | `5434 → 5432`            | Persistencia relacional (4 DBs lógicas)    |
+| `pgadmin`      | `dpage/pgadmin4`                                        | `5050 → 80`              | UI de administración de Postgres           |
+| `rabbitmq`     | `rabbitmq:3-management`                                 | `5672`, `15672`          | Broker de eventos (AMQP + UI)              |
+| `minio`        | `minio/minio:RELEASE.2025-01-20T14-49-07Z` (pinned)      | `9000`, `9001`           | Object storage S3-compatible + consola     |
+| `minio-create-bucket` | `alpine:latest`                                   | —                        | Inicializa el bucket `udemy-media` y aplica CORS |
 
 ### Aplicación
 
@@ -98,6 +98,30 @@ Todas las variables de runtime se leen desde `.env` (basado en `.env.example`). 
 
 Las imágenes de la plataforma (`postgres`, `rabbitmq`, `minio`, `pgadmin`) están pineadas a tags específicos para reproducibilidad. Los seis servicios de aplicación se construyen localmente desde sus repos hermanos.
 
+### Variables de entorno clave para el flujo de uploads (D2)
+
+| Variable | Default | Propósito |
+|----------|---------|-----------|
+| `MINIO_PUBLIC_HOST` | `localhost` | Hostname que `media-service` inyecta en las `canonicalUrl` devueltas al cliente. En staging/prod apuntar al CDN/edge. |
+| `MINIO_PUBLIC_PORT` | `9000` | Puerto público del endpoint MinIO que aparece en las `canonicalUrl`. |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Lista separada por comas de orígenes del SPA que pueden ejecutar preflight `PUT` contra la URL prefirmada. El init container de MinIO la aplica con `mc cors set` al bucket `udemy-media`. |
+| `UPLOADS_V2` | `false` | Cuando está en `true`, `maestria-api-gateway` registra los nuevos endpoints `POST /v1/media/presign` y `POST /v1/media/confirm`. Mientras esté en `false`, esos endpoints devuelven `404`. |
+
+### Init de MinIO
+
+El servicio one-shot `minio-create-bucket` ejecuta `docker/minio/init.sh`, que es idempotente (puede re-ejecutarse en cada `compose up`). El script:
+
+1. Instala la CLI `mc`.
+2. Crea el bucket `udemy-media` si no existe (`mc mb --ignore-existing`).
+3. Aplica política de descarga anónima (`mc anonymous set download`).
+4. Aplica la política CORS leída de `CORS_ALLOWED_ORIGINS` con `mc cors set`, exponiendo `PUT`, `GET`, `HEAD` y `MaxAge=900`.
+
+Si los orígenes del SPA cambian, basta con editar `.env` y re-ejecutar:
+
+```bash
+docker compose up -d --force-recreate minio-create-bucket
+```
+
 ## 🧪 Verificaciones útiles
 
 | Verificación | Comando |
@@ -117,7 +141,9 @@ Las imágenes de la plataforma (`postgres`, `rabbitmq`, `minio`, `pgadmin`) est�
 | Archivo | Propósito |
 |---|---|
 | `docker-compose.yml` | Orquestador autoritativo del stack |
+| `docker/minio/init.sh` | Init idempotente del bucket MinIO (crea bucket + CORS) |
 | `.env.example` | Plantilla de variables de entorno |
 | `.gitignore` | Ignora `.env`, `.atl/`, `openspec/` |
 | `postgres/init/01-create-databases.sql` | Crea las 4 DBs lógicas en primer arranque |
+| `test/test-docker-compose.sh` | Valida que el compose tenga la imagen MinIO pineada, la política CORS configurada y los assets de init |
 | `README.md` | Este documento |
